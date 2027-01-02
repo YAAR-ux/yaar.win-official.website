@@ -370,8 +370,56 @@
       toastTimer = setTimeout(() => el.classList.add("hidden"), 2500);
     }
 
+    const __ywRateBuckets = {};
+    function ywCheckRateLimit(key, opts) {
+      const max = (opts && opts.max) || 5;
+      const windowMs = (opts && opts.windowMs) || 60000;
+      const cooldownMs = (opts && opts.cooldownMs) || 0;
+      const persist = Boolean(opts && opts.persist);
+      const storageKey = "yw_rl_" + key;
+      const now = Date.now();
+      let list = __ywRateBuckets[key] || [];
+      if (persist && list.length === 0) {
+        try {
+          const raw = localStorage.getItem(storageKey);
+          if (raw) {
+            const parsed = JSON.parse(raw);
+            if (Array.isArray(parsed)) list = parsed.map(Number).filter((t) => Number.isFinite(t));
+          }
+        } catch (_) {}
+      }
+      list = list.filter((t) => now - t < windowMs);
+      if (cooldownMs > 0 && list.length > 0) {
+        const wait = cooldownMs - (now - list[list.length - 1]);
+        if (wait > 0) {
+          __ywRateBuckets[key] = list;
+          return { ok: false, retrySec: Math.ceil(wait / 1000) };
+        }
+      }
+      if (list.length >= max) {
+        const wait = windowMs - (now - list[0]);
+        __ywRateBuckets[key] = list;
+        return { ok: false, retrySec: Math.max(1, Math.ceil(wait / 1000)) };
+      }
+      list.push(now);
+      __ywRateBuckets[key] = list;
+      if (persist) {
+        try { localStorage.setItem(storageKey, JSON.stringify(list)); } catch (_) {}
+      }
+      return { ok: true, retrySec: 0 };
+    }
+
+    function isSafeDownloadUrl(url) {
+      const s = String(url || "").trim();
+      if (!s) return false;
+      if (/^(javascript|data|vbscript):/i.test(s)) return false;
+      return /^https?:\/\//i.test(s) || /^(\.\/|\/)/.test(s);
+    }
+
     function copyPlainText(text, successMsg) {
       if (!text) return;
+      const rl = ywCheckRateLimit("apk_copy", { max: 5, windowMs: 10000, cooldownMs: 1000 });
+      if (!rl.ok) return;
       if (navigator.clipboard && navigator.clipboard.writeText) {
         navigator.clipboard.writeText(text)
           .then(() => showApkToast(successMsg))
@@ -394,9 +442,14 @@
     }
 
     function handleApkDownload() {
+      const rl = ywCheckRateLimit("apk_download", { max: 3, windowMs: 60000, cooldownMs: 10000, persist: true });
+      if (!rl.ok) {
+        showApkToast(`Kripya ${rl.retrySec}s baad dubara download try karein.`);
+        return;
+      }
       const cfg = typeof window.__getApkConfig === "function" ? window.__getApkConfig() : null;
       const rawUrl = String((cfg && cfg.downloadUrl) || "").trim();
-      if (!rawUrl || (cfg && cfg.enabled === false)) {
+      if (!rawUrl || !isSafeDownloadUrl(rawUrl) || (cfg && cfg.enabled === false)) {
         showApkToast("APK abhi available nahi hai.");
         return;
       }
